@@ -1504,6 +1504,7 @@ function lightFlare(){
 /* ---------- tanks ---------- */
 function damageTank(e,dmg,fx,fy,shellDir){
   if(e.dead)return;
+  if(demo&&e===W.player){e.flash=0.12;return;}
   var a=0;
   if(shellDir!==undefined&&shellDir!==0){
     var rel=angNorm(angNorm(shellDir+Math.PI)-e.ang);
@@ -1782,15 +1783,90 @@ function checkMines(e){
     }
   }
 }
+/* ---------- attract / demo AI ---------- */
+function nearestFoe(p,maxD){
+  var md=(maxD||700),best=null,bd=md*md;
+  for(var i=0;i<W.ents.length;i++){var e=W.ents[i];
+    if(e.dead||e.team!==2)continue;
+    if(e.kind!=='tank'&&e.kind!=='inf'&&e.kind!=='mortar')continue;
+    var d=d2(p.x,p.y,e.x,e.y);
+    if(d<bd){bd=d;best=e;}
+  }
+  return best;
+}
+function buildDemoPts(){
+  var pts=[],i;
+  for(i=0;i<W.roads.length;i++){var r=W.roads[i];pts.push({x:r.x+r.w/2,y:r.y+r.h/2});}
+  for(i=0;i<W.batteries.length;i++)pts.push({x:W.batteries[i].x,y:W.batteries[i].y});
+  W.demoPts=pts;W.demoWp=0;
+}
+function demoWaypoint(p){
+  if(W.flare)return W.flare;
+  var pts=W.demoPts;
+  if(!pts||!pts.length)return {x:W.size/2,y:W.size/2};
+  var idx=p.demoWp||0;
+  var t=pts[idx%pts.length];
+  if(d2(p.x,p.y,t.x,t.y)<80*80){idx++;p.demoWp=idx;t=pts[idx%pts.length];}
+  return t;
+}
+function demoInput(p,dt){
+  if(p.dun===undefined){p.dun=0;p.dut=0;p.dus=1;p.dsx=p.x;p.dsy=p.y;p.dst=0;}
+  p.dst+=dt;
+  if(p.dst>1.2){
+    var net=Math.hypot(p.x-p.dsx,p.y-p.dsy);
+    if(net<26&&p.dut<=0){p.dut=1.1;p.dus=(Math.random()<0.5?1:-1);}
+    p.dsx=p.x;p.dsy=p.y;p.dst=0;
+  }
+  if(p.dut>0){p.dut-=dt;return {thr:-0.85,tn:p.dus};}
+  var t=nearestFoe(p,600);
+  var tx,ty;
+  var d=t?Math.sqrt(d2(p.x,p.y,t.x,t.y)):1e9;
+  if(t&&d<560){
+    if(d<150){tx=p.x*2-t.x;ty=p.y*2-t.y;}
+    else{tx=t.x;ty=t.y;}
+  }else{
+    var wp=demoWaypoint(p);tx=wp.x;ty=wp.y;
+  }
+  var want=Math.atan2(ty-p.y,tx-p.x);
+  var probe=64;
+  var f=castRay(p.x,p.y,p.ang,probe),l=castRay(p.x,p.y,p.ang-0.6,probe),r=castRay(p.x,p.y,p.ang+0.6,probe);
+  if(f<probe*0.7)want=p.ang+(l>r?1:-1)*1.3;
+  else if(l<probe*0.5)want=p.ang+0.9;
+  else if(r<probe*0.5)want=p.ang-0.9;
+  var diff=angNorm(want-p.ang);
+  var tn=clamp(diff*1.7,-1,1);
+  var thr=Math.abs(diff)<1.1?1:(Math.abs(diff)<2.1?0.45:0.15);
+  return {thr:thr,tn:tn};
+}
+function demoFire(p,dt,t){
+  if(t&&p.shells>0&&p.cool<=0){
+    var d=Math.sqrt(d2(p.x,p.y,t.x,t.y));
+    var want=Math.atan2(t.y-p.y,t.x-p.x);
+    if(d<470&&los(p.x,p.y,t.x,t.y)&&Math.abs(angNorm(want-p.tang))<0.1){
+      p.cool=p.reload;fireShell(p,p.tang,p.gunDmg,440,0,'shell');
+    }
+  }
+  if(p.mgB===undefined){p.mgB=0;p.mgBp=1.2+Math.random()*2;}
+  if(p.mgB>0){
+    p.mgB-=dt;
+    if(p.mgCool<=0&&p.mga>0){p.mgCool=0.1;fireMG(p,p.tang,0);}
+  }else{
+    p.mgBp-=dt;
+    if(p.mgBp<=0){p.mgB=0.6+Math.random()*0.8;p.mgBp=1.8+Math.random()*2.4;}
+  }
+}
 /* ---------- player ---------- */
 function updatePlayer(dt){
   var p=W.player;
   if(p.dead)return;
   var thr=0,tn=0;
-  if(keys.w||keys.arrowup)thr+=1;
-  if(keys.s||keys.arrowdown)thr-=1;
-  if(keys.a||keys.arrowleft)tn-=1;
-  if(keys.d||keys.arrowright)tn+=1;
+  if(demo){var dc=demoInput(p,dt);thr=dc.thr;tn=dc.tn;}
+  else{
+    if(keys.w||keys.arrowup)thr+=1;
+    if(keys.s||keys.arrowdown)thr-=1;
+    if(keys.a||keys.arrowleft)tn-=1;
+    if(keys.d||keys.arrowright)tn+=1;
+  }
   var ii=iceInfo(p.x,p.y);
   var tr=p.hSpd*(0.5+0.5*Math.min(1,Math.abs(p.spd)/55))*(thr!==0?1:1.3);
   p.ang=angNorm(p.ang+tn*tr*dt*(p.spd<-3?-1:1));
@@ -1802,19 +1878,31 @@ function updatePlayer(dt){
   p.vy+=(dvy-p.vy)*Math.min(1,ii.grip*dt);
   if(ii.ice){
     iceStress(p.x,p.y,(Math.abs(p.spd)>12?30:9)*(ii.thin?2.3:1),dt);
-    if(ii.broken){p.hp-=8*dt;p.hurtT=0.2;if(p.hp<=0){killTank(p);return;}}
+    if(ii.broken&&!demo){p.hp-=8*dt;p.hurtT=0.2;if(p.hp<=0){killTank(p);return;}}
   }
   moveEnt(p,p.x+p.vx*dt,p.y+p.vy*dt);
   checkMines(p);
   // turret
-  var want=Math.atan2(mouse.wy-p.y,mouse.wx-p.x);
-  aimTurretTo(p,want,dt,p.tSpd);
+  if(demo){
+    var tf=nearestFoe(p,900);
+    if(tf){
+      var ld=clamp(Math.sqrt(d2(p.x,p.y,tf.x,tf.y))/440,0,0.8);
+      aimTurretTo(p,Math.atan2(tf.y+(tf.vy||0)*ld*0.7-p.y,tf.x+(tf.vx||0)*ld*0.7-p.x),dt,p.tSpd);
+    } else aimTurretTo(p,p.ang,dt,p.tSpd*0.5);
+  } else {
+    var want=Math.atan2(mouse.wy-p.y,mouse.wx-p.x);
+    aimTurretTo(p,want,dt,p.tSpd);
+  }
   // guns
   var wc=p.cool;
   p.cool-=dt;p.mgCool-=dt;
   if(wc>0&&p.cool<=0&&p.shells>0)sfxClunk();
-  if(mouse.down&&p.cool<=0&&p.shells>0){p.cool=p.reload;fireShell(p,p.tang,p.gunDmg,440,0,'shell');}
-  if((keys[' ']||mouse.rdown)&&p.mgCool<=0&&p.mga>0){p.mgCool=0.105;fireMG(p,p.tang,0);}
+  if(demo){
+    demoFire(p,dt,nearestFoe(p,520));
+  } else {
+    if(mouse.down&&p.cool<=0&&p.shells>0){p.cool=p.reload;fireShell(p,p.tang,p.gunDmg,440,0,'shell');}
+    if((keys[' ']||mouse.rdown)&&p.mgCool<=0&&p.mga>0){p.mgCool=0.105;fireMG(p,p.tang,0);}
+  }
   // tracks
   var sp=Math.sqrt(p.vx*p.vx+p.vy*p.vy);
   p.trackD+=sp*dt;
@@ -2210,11 +2298,12 @@ function genSector(idx){
   placeCrew(rng);
 }
 /* ================= STATE ================= */
-var state='title',stateT=0,runTime=0,titleT=0;
+var state='play',stateT=0,runTime=0,titleT=0,demo=false,titleShow=3.2,idleT=0;
 function startSector(idx){
   genSector(idx);
   makeDecal();
   buildGrid();buildGround();buildMini();
+  buildDemoPts();
   W.player=mkTank('player',W.start.x,W.start.y,W.start.ang,0);
   W.player.turLen=21;W.player.tang=W.start.ang;
   cam.x=W.player.x;cam.y=W.player.y;cam.rot=0;cam.rotOff=0;camRot=0;
@@ -2654,6 +2743,11 @@ function drawHUD(g){
   // sector + objective (top left)
   textS(g,'SECTOR '+(W.idx+1)+'/4',6,5,'#cdd9e8',1,0,'#060a11');
   textS(g,SECTORS[W.idx].name,6,13,'#ffffff',1,0,'#060a11');
+  if(demo){
+    g.globalAlpha=0.7+0.3*Math.sin(W.t*5);
+    textS(g,'DEMO: AI IS PLAYING',BW*0.5,6,'#8fd0ff',1,1,'#060a11');
+    g.globalAlpha=1;
+  }
   var left=0,i;
   for(i=0;i<W.batteries.length;i++)if(!W.batteries[i].dead)left++;
   var bcol=left?'#ffc247':'#63f093';
@@ -2734,6 +2828,15 @@ function resize(){
   view.y=Math.round((bh-view.h)/2);
   screenCtx.imageSmoothingEnabled=false;
 }
+function drawOverlay(fn){
+  var g=sceneCtx;
+  g.save();
+  g.setTransform(view.s,0,0,view.s,view.x,view.y);
+  g.beginPath();g.rect(0,0,BW,BH);g.clip();
+  g.imageSmoothingEnabled=false;
+  fn(g);
+  g.restore();
+}
 function blit(){
   var sg=screenCtx;
   sg.setTransform(1,0,0,1,0,0);
@@ -2764,11 +2867,14 @@ function aStop(){
     AUD.whine.g.gain.setTargetAtTime(0,t,0.2);
   }catch(e){}
 }
+function handOver(){
+  demo=false;titleShow=0;idleT=0;
+}
 function firstInput(){
   if(inputDone)return;
   inputDone=true;
   aEnable();
-  if(state==='title'){state='play';stateT=0;msg('SECTOR 1 OF 4  -  '+SECTORS[0].name);}
+  handOver();
 }
 function mapMouse(e){
   try{
@@ -2782,6 +2888,7 @@ window.addEventListener('keydown',function(e){
   var k=(e.key||'').toLowerCase();
   if(k===' '||k.indexOf('arrow')===0){if(e.preventDefault)e.preventDefault();}
   keys[k]=true;
+  handOver();
   if(!inputDone){firstInput();return;}
   if(k==='r'){
     if(state==='over'){aStop();startSector(W.idx);}
@@ -2792,11 +2899,12 @@ window.addEventListener('keyup',function(e){keys[(e.key||'').toLowerCase()]=fals
 window.addEventListener('blur',function(){keys={};mouse.down=false;mouse.rdown=false;});
 screen.addEventListener('mousemove',mapMouse);
 screen.addEventListener('mousedown',function(e){
-  var wasTitle=(state==='title');
+  var wasNew=!inputDone;
   mapMouse(e);
   firstInput();
-  if(e.button===0)mouse.down=!wasTitle;
-  else if(e.button===2)mouse.rdown=!wasTitle;
+  handOver();
+  if(e.button===0)mouse.down=!wasNew;
+  else if(e.button===2)mouse.rdown=!wasNew;
   if(e.preventDefault)e.preventDefault();
 });
 window.addEventListener('mouseup',function(e){
@@ -2806,7 +2914,7 @@ window.addEventListener('mouseup',function(e){
 screen.addEventListener('contextmenu',function(e){if(e.preventDefault)e.preventDefault();});
 screen.addEventListener('touchstart',function(e){
   var t=e.changedTouches&&e.changedTouches[0];
-  if(t){mapMouse(t);mouse.sx=mouse.sx;firstInput();}
+  if(t){mapMouse(t);mouse.sx=mouse.sx;firstInput();handOver();}
   if(e.preventDefault)e.preventDefault();
 },{passive:false});
 screen.addEventListener('touchmove',function(e){
@@ -2816,6 +2924,8 @@ screen.addEventListener('touchmove',function(e){
 },{passive:false});
 /* ================= OVERLAYS ================= */
 function drawTitle(g){
+  g.save();
+  g.globalAlpha=clamp(titleShow/0.7,0,1);
   g.fillStyle='rgba(4,8,15,0.40)';g.fillRect(0,0,BW,BH);
   var t=titleT;
   textS(g,'DEAD GROUND',BW*0.5+2,50,'#0a1018',4,1);
@@ -2828,7 +2938,9 @@ function drawTitle(g){
   textS(g,'W A S D  DRIVE      A / D  TURN HULL',BW*0.5,166,'#8fa2ba',1,1,'#060a11');
   textS(g,'MOUSE  AIM TURRET      LMB  CANNON      RMB / SPACE  MG',BW*0.5,176,'#8fa2ba',1,1,'#060a11');
   textS(g,'FRONT ARMOUR RICOCHETS SHELLS - FLANK THEM',BW*0.5,200,'#c9a86a',1,1,'#060a11');
-  if(!AUD.on&&Math.sin(t*2.4)>0)textS(g,'SOUND BEGINS ON FIRST INPUT',BW*0.5,BH-13,'#6d819a',1,1,'#060a11');
+  if(!AUD.on&&Math.sin(t*2.4)>0)textS(g,'SOUND BEGINS ON FIRST INPUT',BW*0.5,BH-22,'#6d819a',1,1,'#060a11');
+  textS(g,'AI DEMO  -  PRESS ANY KEY OR CLICK TO TAKE CONTROL',BW*0.5,BH-12,'#5f7391',1,1,'#060a11');
+  g.restore();
 }
 function drawOver(g){
   var a=clamp(stateT/1.1,0,1);
@@ -2886,18 +2998,11 @@ function update(dt){
   updateSnow(dt,(W?W.t:0)+stateT);
   if(!W)return;
   var i;
-  if(state==='title'){
-    titleT+=dt;
-    var p=W.player;
-    if(p){p.ang=angNorm(p.ang+0.26*dt);p.tang=angNorm(p.tang+0.20*dt);}
-    cam.rot=0;camRot=0;
-    if(p){cam.x+=(p.x-cam.x)*Math.min(1,1.8*dt);cam.y+=(p.y-cam.y)*Math.min(1,1.8*dt);}
-    cam.shx=0;cam.shy=0;
-    updateParts(dt);
-    return;
-  }
+  if(titleShow>0)titleShow-=dt;
+  titleT+=dt;
   if(state==='play'){
-    runTime+=dt;
+    if(!demo)runTime+=dt;
+    if(!demo){idleT+=dt;if(idleT>=30)demo=true;}
     s2w(mouse.sx,mouse.sy,_mw);mouse.wx=_mw[0];mouse.wy=_mw[1];
     updatePlayer(dt);
     for(i=0;i<W.ents.length;i++)updateEnt(W.ents[i],dt);
@@ -2936,10 +3041,10 @@ function frame(ts){
     update(dt);
     render();
     var g=sceneCtx;
-    if(state==='title')drawTitle(g);
-    else if(state==='over')drawOver(g);
-    else if(state==='clear')drawClear(g);
-    else if(state==='debrief')drawDebrief(g);
+    if(titleShow>0)drawOverlay(drawTitle);
+    else if(state==='over')drawOverlay(drawOver);
+    else if(state==='clear')drawOverlay(drawClear);
+    else if(state==='debrief')drawOverlay(drawDebrief);
     blit();
     fpsN++;fpsT+=dt;
     if(fpsT>0.5){window.__fps=Math.round(fpsN/fpsT);fpsN=0;fpsT=0;}
@@ -2966,12 +3071,14 @@ function boot(){
   W.player=mkTank('player',W.start.x,W.start.y,W.start.ang,0);
   W.player.turLen=21;W.player.tang=W.start.ang;
   cam.x=W.player.x;cam.y=W.player.y;cam.rot=0;camRot=0;
-  state='title';stateT=0;
+  buildDemoPts();
+  state='play';stateT=0;demo=true;titleShow=3.2;idleT=0;
   requestAnimationFrame(frame);
 }
 /* dev hook (harmless, used for automated review) */
 window.DG={
   get state(){return state;},get W(){return W;},get cam(){return cam;},
+  get demo(){return demo;},get titleShow(){return titleShow;},get idleT(){return idleT;},
   keys:keys,mouse:mouse,
   start:function(i){inputDone=true;aEnable();startSector(i===undefined?0:i);},
   give:function(){var p=W.player;if(p){p.shells+=60;p.mga+=4000;p.hp=p.maxhp;}},
